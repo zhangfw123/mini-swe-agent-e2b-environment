@@ -1,16 +1,22 @@
 import json
 import re
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from pydantic import BaseModel
 
 from minisweagent import package_dir
 from minisweagent.models.test_models import DeterministicModel, make_output
+from minisweagent.run.benchmarks import swebench as swebench_module
 from minisweagent.run.benchmarks.swebench import (
+    ensure_swebench_e2b_template,
     filter_instances,
+    get_sb_environment,
+    get_swebench_e2b_template_name,
     get_swebench_docker_image_name,
     main,
+    process_instance,
+    prepare_swebench_e2b_template,
     remove_from_preds_file,
     update_preds_file,
 )
@@ -28,6 +34,15 @@ def _make_model_from_fixture(text_outputs: list[str], cost_per_call: float = 1.0
         cost_per_call=cost_per_call,
         **kwargs,
     )
+
+
+@pytest.fixture(autouse=True)
+def clear_e2b_template_cache():
+    swebench_module._E2B_TEMPLATE_READY.clear()
+    swebench_module._E2B_TEMPLATE_BUILD_LOCKS.clear()
+    yield
+    swebench_module._E2B_TEMPLATE_READY.clear()
+    swebench_module._E2B_TEMPLATE_BUILD_LOCKS.clear()
 
 
 @pytest.mark.slow
@@ -101,6 +116,161 @@ def test_get_image_name_with_complex_instance_id():
     instance = {"instance_id": "project__sub__module__version__1.2.3"}
     expected = "docker.io/swebench/sweb.eval.x86_64.project_1776_sub_1776_module_1776_version_1776_1.2.3:latest"
     assert get_swebench_docker_image_name(instance) == expected
+
+
+def test_get_e2b_template_name_is_deterministic_and_sanitized():
+    instance = {"instance_id": "Astropy__Astropy-7166"}
+    image_name = "docker.io/swebench/sweb.eval.x86_64.astropy_1776_astropy-7166:latest"
+
+    template_name = get_swebench_e2b_template_name(instance, image_name)
+
+    assert template_name == get_swebench_e2b_template_name(instance, image_name)
+    assert template_name.startswith("mswea-astropy-astropy-7166-")
+    assert "__" not in template_name
+
+
+def test_ensure_swebench_e2b_template_builds_and_caches():
+    instance = {"instance_id": "astropy__astropy-7166"}
+    image_name = "docker.io/swebench/sweb.eval.x86_64.astropy_1776_astropy-7166:latest"
+    env_config = {"api_key": "test-key", "request_timeout": 12.5}
+    exists_calls = []
+    build_calls = []
+
+    class FakeTemplate:
+        @staticmethod
+        def exists(name, **kwargs):
+            exists_calls.append((name, kwargs))
+            return False
+
+        @staticmethod
+        def build(template, name, **kwargs):
+            build_calls.append((template, name, kwargs))
+            return MagicMock(name=name)
+
+        def from_image(self, image):
+            return {"image": image}
+
+    with patch("minisweagent.run.benchmarks.swebench._get_e2b_template_class", return_value=FakeTemplate):
+        template_name, status = prepare_swebench_e2b_template(env_config, instance, image_name)
+        cached_template_name, cached_status = prepare_swebench_e2b_template(env_config, instance, image_name)
+
+    assert template_name == cached_template_name
+    assert status == "built"
+    assert cached_status == "cached"
+    assert len(exists_calls) == 1
+    assert len(build_calls) == 1
+    assert build_calls[0][0] == {"image": image_name}
+    assert build_calls[0][1] == template_name
+    assert build_calls[0][2] == {"api_key": "test-key", "request_timeout": 12.5}
+
+
+def test_ensure_swebench_e2b_template_returns_name_only():
+    instance = {"instance_id": "astropy__astropy-7166"}
+    image_name = "docker.io/swebench/sweb.eval.x86_64.astropy_1776_astropy-7166:latest"
+
+    with patch(
+        "minisweagent.run.benchmarks.swebench.prepare_swebench_e2b_template",
+        return_value=("prepared-template", "existing"),
+    ):
+        template_name = ensure_swebench_e2b_template({}, instance, image_name)
+
+    assert template_name == "prepared-template"
+
+
+def test_get_sb_environment_e2b_auto_build_uses_copy_of_config():
+    instance = {"instance_id": "astropy__astropy-7166"}
+    config = {"environment": {"environment_class": "e2b", "cwd": "/testbed"}}
+    fake_env = MagicMock()
+
+    with (
+        patch("minisweagent.run.benchmarks.swebench.ensure_swebench_e2b_template", return_value="auto-template"),
+        patch("minisweagent.run.benchmarks.swebench.get_environment", return_value=fake_env) as mock_get_environment,
+    ):
+        env = get_sb_environment(config, instance)
+
+    assert env is fake_env
+    assert mock_get_environment.call_args[0][0]["template"] == "auto-template"
+    assert mock_get_environment.call_args[0][0]["user"] == "root"
+    assert "template" not in config["environment"]
+
+
+def test_get_sb_environment_runs_startup_command_with_action_dict():
+    instance = {"instance_id": "astropy__astropy-7166", "repo": "astropy"}
+    config = {
+        "environment": {"environment_class": "docker"},
+        "run": {"env_startup_command": "echo {{ repo }}"},
+    }
+    fake_env = MagicMock()
+    fake_env.execute.return_value = {"returncode": 0, "output": "", "exception_info": ""}
+
+    with patch("minisweagent.run.benchmarks.swebench.get_environment", return_value=fake_env):
+        get_sb_environment(config, instance)
+
+    fake_env.execute.assert_called_once_with({"command": "echo astropy"})
+
+
+def test_get_sb_environment_cleans_up_when_startup_command_fails():
+    instance = {"instance_id": "astropy__astropy-7166", "repo": "astropy"}
+    config = {
+        "environment": {"environment_class": "docker"},
+        "run": {"env_startup_command": "echo {{ repo }}"},
+    }
+    fake_env = MagicMock()
+    fake_env.execute.return_value = {"returncode": 1, "output": "boom", "exception_info": ""}
+
+    with (
+        patch("minisweagent.run.benchmarks.swebench.get_environment", return_value=fake_env),
+        pytest.raises(RuntimeError, match="Error executing startup command"),
+    ):
+        get_sb_environment(config, instance)
+
+    fake_env.cleanup.assert_called_once()
+
+
+def test_process_instance_cleans_up_environment(tmp_path):
+    instance = {
+        "instance_id": "astropy__astropy-7166",
+        "problem_statement": "Fix the bug",
+    }
+    output_dir = tmp_path
+    progress_manager = MagicMock()
+    fake_env = MagicMock()
+    fake_model = MagicMock()
+    fake_model.config.model_name = "deterministic"
+    fake_agent = MagicMock()
+    fake_agent.run.return_value = {"exit_status": "Submitted", "submission": "patch"}
+
+    with (
+        patch("minisweagent.run.benchmarks.swebench.get_model", return_value=fake_model),
+        patch("minisweagent.run.benchmarks.swebench.get_sb_environment", return_value=fake_env),
+        patch("minisweagent.run.benchmarks.swebench.ProgressTrackingAgent", return_value=fake_agent),
+    ):
+        process_instance(instance, output_dir, {"agent": {}, "model": {}}, progress_manager)
+
+    fake_env.cleanup.assert_called_once()
+
+
+def test_process_instance_cleans_up_environment_on_agent_error(tmp_path):
+    instance = {
+        "instance_id": "astropy__astropy-7166",
+        "problem_statement": "Fix the bug",
+    }
+    output_dir = tmp_path
+    progress_manager = MagicMock()
+    fake_env = MagicMock()
+    fake_model = MagicMock()
+    fake_model.config.model_name = "deterministic"
+    fake_agent = MagicMock()
+    fake_agent.run.side_effect = RuntimeError("agent failed")
+
+    with (
+        patch("minisweagent.run.benchmarks.swebench.get_model", return_value=fake_model),
+        patch("minisweagent.run.benchmarks.swebench.get_sb_environment", return_value=fake_env),
+        patch("minisweagent.run.benchmarks.swebench.ProgressTrackingAgent", return_value=fake_agent),
+    ):
+        process_instance(instance, output_dir, {"agent": {}, "model": {}}, progress_manager)
+
+    fake_env.cleanup.assert_called_once()
 
 
 def test_filter_instances_no_filters():

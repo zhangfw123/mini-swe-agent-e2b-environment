@@ -1,5 +1,5 @@
 import re
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -101,3 +101,67 @@ def test_swebench_single_end_to_end_exit_immediately(github_test_data, tmp_path,
         # Verify model was called with correct parameters
         mock_get_model.assert_called_once()
         assert output_path.exists()
+
+
+def test_swebench_single_cleans_up_environment():
+    instance = {"instance_id": "astropy__astropy-7166", "problem_statement": "Fix the bug"}
+    fake_env = MagicMock()
+    fake_agent = MagicMock()
+    fake_model = MagicMock()
+
+    with (
+        patch("minisweagent.run.benchmarks.swebench_single.load_dataset", return_value=[instance]),
+        patch("minisweagent.run.benchmarks.swebench_single.get_config_from_spec", return_value={}),
+        patch("minisweagent.run.benchmarks.swebench_single.get_sb_environment", return_value=fake_env),
+        patch("minisweagent.run.benchmarks.swebench_single.get_agent", return_value=fake_agent),
+        patch("minisweagent.run.benchmarks.swebench_single.get_model", return_value=fake_model),
+    ):
+        main(
+            subset="_test",
+            split="test",
+            instance_spec="astropy__astropy-7166",
+            model_name="deterministic",
+            config_spec=["dummy-config.yaml"],
+            environment_class="e2b",
+            exit_immediately=True,
+            output=None,
+            model_class=None,
+            agent_class=None,
+            yolo=True,
+            cost_limit=None,
+        )
+
+    fake_env.cleanup.assert_called_once()
+
+
+def test_swebench_single_cleans_up_environment_on_error():
+    instance = {"instance_id": "astropy__astropy-7166", "problem_statement": "Fix the bug"}
+    fake_env = MagicMock()
+    fake_agent = MagicMock()
+    fake_agent.run.side_effect = RuntimeError("agent failed")
+    fake_model = MagicMock()
+
+    with (
+        patch("minisweagent.run.benchmarks.swebench_single.load_dataset", return_value=[instance]),
+        patch("minisweagent.run.benchmarks.swebench_single.get_config_from_spec", return_value={}),
+        patch("minisweagent.run.benchmarks.swebench_single.get_sb_environment", return_value=fake_env),
+        patch("minisweagent.run.benchmarks.swebench_single.get_agent", return_value=fake_agent),
+        patch("minisweagent.run.benchmarks.swebench_single.get_model", return_value=fake_model),
+        pytest.raises(RuntimeError, match="agent failed"),
+    ):
+        main(
+            subset="_test",
+            split="test",
+            instance_spec="astropy__astropy-7166",
+            model_name="deterministic",
+            config_spec=["dummy-config.yaml"],
+            environment_class="e2b",
+            exit_immediately=True,
+            output=None,
+            model_class=None,
+            agent_class=None,
+            yolo=True,
+            cost_limit=None,
+        )
+
+    fake_env.cleanup.assert_called_once()

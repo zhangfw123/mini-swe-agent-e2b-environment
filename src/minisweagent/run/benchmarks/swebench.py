@@ -4,6 +4,7 @@
 # Read this first: https://mini-swe-agent.com/latest/usage/swebench/  (usage docs)
 
 import concurrent.futures
+import hashlib
 import json
 import random
 import re
@@ -63,6 +64,9 @@ DATASET_MAPPING = {
 
 app = typer.Typer(rich_markup_mode="rich", add_completion=False)
 _OUTPUT_FILE_LOCK = threading.Lock()
+_E2B_TEMPLATE_CACHE_LOCK = threading.Lock()
+_E2B_TEMPLATE_READY: set[str] = set()
+_E2B_TEMPLATE_BUILD_LOCKS: dict[str, threading.Lock] = {}
 
 
 class ProgressTrackingAgent(DefaultAgent):
@@ -90,22 +94,124 @@ def get_swebench_docker_image_name(instance: dict) -> str:
     return image_name
 
 
+def get_swebench_e2b_template_name(instance: dict, image_name: str) -> str:
+    """Get a deterministic E2B template name for a SWEBench instance image."""
+    instance_slug = re.sub(r"[^a-z0-9]+", "-", instance["instance_id"].lower()).strip("-")
+    instance_slug = instance_slug[:40].rstrip("-") or "instance"
+    image_hash = hashlib.sha1(image_name.encode("utf-8")).hexdigest()[:10]
+    return f"mswea-{instance_slug}-{image_hash}"
+
+
+def _get_e2b_template_class():
+    try:
+        from e2b import Template as E2BTemplate
+    except ImportError as e:
+        msg = "E2B benchmark support requires the optional dependency `mini-swe-agent[e2b]`."
+        raise ImportError(msg) from e
+    return E2BTemplate
+
+
+def _get_e2b_api_kwargs(env_config: dict) -> dict:
+    opts = {}
+    if api_key := env_config.get("api_key"):
+        opts["api_key"] = api_key
+    if request_timeout := env_config.get("request_timeout"):
+        opts["request_timeout"] = request_timeout
+    return opts
+
+
+def _get_e2b_template_build_lock(template_name: str) -> threading.Lock:
+    with _E2B_TEMPLATE_CACHE_LOCK:
+        return _E2B_TEMPLATE_BUILD_LOCKS.setdefault(template_name, threading.Lock())
+
+
+def _e2b_template_exists(template_name: str, **api_kwargs) -> bool:
+    E2BTemplate = _get_e2b_template_class()
+    exists_method = getattr(E2BTemplate, "exists", None)
+    if exists_method is not None:
+        return exists_method(template_name, **api_kwargs)
+    return E2BTemplate.alias_exists(template_name, **api_kwargs)
+
+
+def prepare_swebench_e2b_template(env_config: dict, instance: dict, image_name: str) -> tuple[str, str]:
+    """Resolve or build the E2B template for a SWE-Bench instance image."""
+    if template_name := env_config.get("template"):
+        return template_name, "configured"
+
+    template_name = get_swebench_e2b_template_name(instance, image_name)
+    with _E2B_TEMPLATE_CACHE_LOCK:
+        if template_name in _E2B_TEMPLATE_READY:
+            return template_name, "cached"
+
+    api_kwargs = _get_e2b_api_kwargs(env_config)
+    template_lock = _get_e2b_template_build_lock(template_name)
+    with template_lock:
+        with _E2B_TEMPLATE_CACHE_LOCK:
+            if template_name in _E2B_TEMPLATE_READY:
+                return template_name, "cached"
+
+        if _e2b_template_exists(template_name, **api_kwargs):
+            logger.info(f"Reusing existing E2B template '{template_name}'")
+            status = "existing"
+        else:
+            logger.info(f"Building E2B template '{template_name}' from image '{image_name}'")
+            E2BTemplate = _get_e2b_template_class()
+            E2BTemplate.build(
+                E2BTemplate().from_image(image_name),
+                name=template_name,
+                **api_kwargs,
+            )
+            logger.info(f"Built E2B template '{template_name}'")
+            status = "built"
+
+        with _E2B_TEMPLATE_CACHE_LOCK:
+            _E2B_TEMPLATE_READY.add(template_name)
+        return template_name, status
+
+
+def ensure_swebench_e2b_template(env_config: dict, instance: dict, image_name: str) -> str:
+    """Resolve or build the E2B template for a SWE-Bench instance image."""
+    template_name, _ = prepare_swebench_e2b_template(env_config, instance, image_name)
+    return template_name
+
+
+def cleanup_environment(env: Environment | None, *, context: str = "") -> None:
+    """Best-effort environment cleanup without masking the original failure."""
+    if env is None:
+        return
+    cleanup = getattr(env, "cleanup", None)
+    if cleanup is None:
+        return
+    try:
+        cleanup()
+    except Exception as e:
+        context_msg = f" for {context}" if context else ""
+        logger.warning(f"Failed to cleanup environment{context_msg}: {e}", exc_info=True)
+
+
 def get_sb_environment(config: dict, instance: dict) -> Environment:
-    env_config = config.setdefault("environment", {})
+    env_config = dict(config.get("environment", {}))
     env_config["environment_class"] = env_config.get("environment_class", "docker")
     image_name = get_swebench_docker_image_name(instance)
     if env_config["environment_class"] in ["docker", "swerex_modal"]:
         env_config["image"] = image_name
     elif env_config["environment_class"] in ["singularity", "contree"]:
         env_config["image"] = "docker://" + image_name
+    elif env_config["environment_class"] == "e2b":
+        env_config["template"] = ensure_swebench_e2b_template(env_config, instance, image_name)
+        env_config["user"] = env_config.get("user") or "root"
 
     env = get_environment(env_config)
-    if startup_command := config.get("run", {}).get("env_startup_command"):
-        startup_command = Template(startup_command, undefined=StrictUndefined).render(**instance)
-        out = env.execute(startup_command)
-        if out["returncode"] != 0:
-            raise RuntimeError(f"Error executing startup command: {out}")
-    return env
+    try:
+        if startup_command := config.get("run", {}).get("env_startup_command"):
+            startup_command = Template(startup_command, undefined=StrictUndefined).render(**instance)
+            out = env.execute({"command": startup_command})
+            if out["returncode"] != 0:
+                raise RuntimeError(f"Error executing startup command: {out}")
+        return env
+    except Exception:
+        cleanup_environment(env, context=f"startup for {instance['instance_id']}")
+        raise
 
 
 def update_preds_file(output_path: Path, instance_id: str, model_name: str, result: str):
@@ -152,6 +258,7 @@ def process_instance(
     progress_manager.update_instance_status(instance_id, "Pulling/starting environment")
 
     agent = None
+    env = None
     exit_status = None
     result = None
     extra_info = {}
@@ -187,6 +294,7 @@ def process_instance(
                 },
             )
             logger.info(f"Saved trajectory to '{traj_path}'")
+        cleanup_environment(env, context=instance_id)
         update_preds_file(output_dir / "preds.json", instance_id, model.config.model_name, result)
         progress_manager.on_instance_end(instance_id, exit_status)
 

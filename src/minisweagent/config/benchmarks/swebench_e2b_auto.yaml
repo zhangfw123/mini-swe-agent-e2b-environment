@@ -1,0 +1,45 @@
+# SWE-bench E2B auto-template configuration
+#
+# Usage:
+#   mini-extra swebench \
+#       --subset verified \
+#       --split test \
+#       --workers 4 \
+#       -c src/minisweagent/config/benchmarks/swebench.yaml \
+#       -c src/minisweagent/config/benchmarks/swebench_e2b_auto.yaml
+#
+# This file is intended to be layered on top of the base swebench.yaml config.
+# When `environment.template` is omitted, the SWE-bench benchmark runner will:
+# 1. derive the official SWE-bench Docker image for each instance,
+# 2. build a deterministic E2B template from that image if it does not exist yet,
+# 3. reuse the same template name on subsequent runs.
+#
+# This makes it possible to run full datasets like SWE-Bench_Verified without
+# maintaining a hand-written template mapping per instance.
+#
+# Authentication values are intentionally omitted from the committed file.
+# Provide them through environment variables or an extra private override config.
+
+environment:
+  environment_class: e2b
+  cwd: "/testbed"
+  user: "root"
+  timeout: 180
+  sandbox_timeout: 1800
+  interpreter: ["bash", "-c"]
+  env:
+    PAGER: cat
+    MANPAGER: cat
+    LESS: -R
+    PIP_PROGRESS_BAR: "off"
+    TQDM_DISABLE: "1"
+
+run:
+  env_startup_command: "git config --global --add safe.directory /testbed || true"
+
+model:
+  model_name: "openai/qwen3.6-plus"
+  cost_tracking: "ignore_errors"
+  model_kwargs:
+    api_base: "https://coding.dashscope.aliyuncs.com/v1"
+    drop_params: true

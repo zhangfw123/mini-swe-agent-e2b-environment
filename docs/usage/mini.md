@@ -22,7 +22,18 @@ Useful switches:
 - `-c`/`--config`: Specify a config file to use, else we will use [`mini.yaml`](https://github.com/swe-agent/mini-swe-agent/blob/main/src/minisweagent/config/mini.yaml) or the config `MSWEA_MINI_CONFIG_PATH` environment variable (see [global configuration](../advanced/global_configuration.md)).
   It's enough to specify the name of the config file, e.g., `-c mini.yaml` (see [global configuration](../advanced/global_configuration.md) for how it is resolved).
 - `-m`/`--model`: Specify a model to use, else we will use the model `MSWEA_MODEL_NAME` environment variable (see [global configuration](../advanced/global_configuration.md))
+- `--environment-class`: Override the execution backend, e.g. `local`, `docker`, or `e2b`
 - `-y`/`--yolo`: Start in `yolo` mode (see below)
+
+Example: run `mini` inside an existing E2B template
+
+```bash
+mini \
+  --environment-class e2b \
+  -c mini.yaml \
+  -c environment.template=my-template \
+  -c environment.cwd=/testbed
+```
 
 ## Modes of operation
 

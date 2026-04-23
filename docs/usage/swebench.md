@@ -172,6 +172,132 @@ You can use the singularity/apptainer backend by setting `environment.environmen
 in your [agent config file](../advanced/yaml_configuration.md)
 or specify `--environment-class singularity` from the command line
 
+> Can I run SWE-bench on E2B instead of Docker?
+
+Yes. If you set `environment.environment_class: e2b`, the SWE-bench runner can now derive the
+official SWE-bench Docker image for each instance and automatically build a reusable E2B template
+when `environment.template` is not set.
+
+We provide a ready-to-layer config at
+`src/minisweagent/config/benchmarks/swebench_e2b_auto.yaml`.
+For example:
+
+```bash
+mini-extra swebench \
+    --subset verified \
+    --split test \
+    --workers 4 \
+    -c src/minisweagent/config/benchmarks/swebench.yaml \
+    -c src/minisweagent/config/benchmarks/swebench_e2b_auto.yaml
+```
+
+The first run will spend extra time building missing templates. Later runs reuse the same
+deterministic template names, so they only need to start sandboxes. The provided E2B config
+also runs commands as `root` to better match the default SWE-bench Docker image behavior.
+
+> Which local Python or conda environment should I use for E2B benchmark runs?
+
+Use the repository's local virtual environment on your machine. You do not need to activate a
+special local conda environment for the benchmark itself.
+
+From the project root:
+
+```bash
+cd /path/to/mini-swe-agent
+source .venv/bin/activate
+```
+
+If you prefer not to activate the environment in your shell, you can call the entry point through:
+
+```bash
+.venv/bin/python -m minisweagent.run.utilities.mini_extra --help
+```
+
+The important distinction is:
+
+- The [bold green]local[/bold green] process (`mini-extra`, dataset loading, model requests, E2B API calls) runs in your repo's `.venv`
+- The [bold green]actual benchmark commands[/bold green] run inside the remote E2B sandbox created from each SWE-bench image/template
+
+> Can I prebuild E2B templates before starting the benchmark?
+
+Yes. You can prewarm a subset or the full dataset ahead of time with:
+
+```bash
+mini-extra swebench-prebuild-e2b \
+    --subset verified \
+    --split test \
+    --workers 4 \
+    -c src/minisweagent/config/benchmarks/swebench_e2b_auto.yaml
+```
+
+This command does not run the agent or call the model. It only makes sure the reusable E2B
+templates exist for the selected instances and writes a JSON summary file with the build results.
+If you do not pass `--output`, the summary is written to the current working directory as
+`./swebench_e2b_templates_<subset>_<split>.json`.
+
+For a full end-to-end E2B workflow from the project root, the commands are:
+
+```bash
+cd /path/to/mini-swe-agent
+source .venv/bin/activate
+
+mini-extra swebench-prebuild-e2b \
+    --subset verified \
+    --split test \
+    --workers 8 \
+    -c src/minisweagent/config/benchmarks/swebench_e2b_auto.yaml
+
+mini-extra swebench \
+    --subset verified \
+    --split test \
+    --workers 4 \
+    -o /tmp/swebench_verified_e2b \
+    -c src/minisweagent/config/benchmarks/swebench_e2b_full.yaml
+```
+
+If you want to debug a single instance first:
+
+```bash
+cd /path/to/mini-swe-agent
+source .venv/bin/activate
+
+mini-extra swebench-single \
+    --subset verified \
+    --split test \
+    -i astropy__astropy-7166 \
+    -c src/minisweagent/config/benchmarks/swebench_e2b_full.yaml \
+    -y \
+    --exit-immediately
+```
+
+> Where do the outputs go, and can I choose them explicitly?
+
+Yes.
+
+- `mini-extra swebench -o /path/to/output_dir` writes the batch results to that directory.
+  The directory contains `preds.json`, `minisweagent.log`, and one per-instance trajectory directory.
+- `mini-extra swebench-single -o /path/to/run.traj.json` writes the single-instance trajectory file there.
+  If you omit `-o`, it defaults to the global config directory.
+- `mini-extra swebench-prebuild-e2b -o /path/to/templates.json` writes the E2B prebuild summary there.
+  If you omit `-o`, it defaults to `./swebench_e2b_templates_<subset>_<split>.json` in the current directory.
+
+> Will E2B sandboxes be deleted after each instance finishes?
+
+Yes. The SWE-bench runners now explicitly call environment cleanup after each instance finishes,
+including failure paths and startup-command failures, so the E2B backend does not rely only on
+Python object destruction to kill remote sandboxes.
+
+> Can I package the current setup for a Linux server that serves a local vLLM endpoint?
+
+Yes. This repo now includes a Linux deployment bundle and a rebuild script:
+
+```bash
+bash server_bundle/build_linux_vllm_bundle.sh
+```
+
+That command writes `dist/mini-swe-agent-linux-vllm-bundle.tar.gz`. The unpack / bootstrap / verify
+instructions live in `server_bundle/README.md`.
+
 > Can I run a startup command in the environment?
 
 Yes, you can use the `run.env_startup_command` config option to run a command in the environment before the agent starts.

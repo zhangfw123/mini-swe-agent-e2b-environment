@@ -1,0 +1,44 @@
+# SWE-bench E2B environment configuration
+#
+# Usage:
+#   mini-extra swebench-single \
+#       --subset verified \
+#       --split test \
+#       -i astropy__astropy-7166 \
+#       -c src/minisweagent/config/benchmarks/swebench.yaml \
+#       -c src/minisweagent/config/benchmarks/swebench_e2b.yaml \
+#       -y \
+#       --exit-immediately
+#
+# This file is intended to be layered on top of the base swebench.yaml config.
+# The current template points at the astropy__astropy-7166 sandbox template that
+# was built from the corresponding SWE-bench Docker image. To run a different
+# instance, replace `environment.template` with the matching E2B template name.
+#
+# Authentication values are intentionally omitted from the committed file.
+# Provide them through environment variables or an extra private override config.
+
+environment:
+  environment_class: e2b
+  template: "mswea-astropy-7166-1776920249"
+  cwd: "/testbed"
+  user: "root"
+  timeout: 180
+  sandbox_timeout: 1800
+  interpreter: ["bash", "-c"]
+  env:
+    PAGER: cat
+    MANPAGER: cat
+    LESS: -R
+    PIP_PROGRESS_BAR: "off"
+    TQDM_DISABLE: "1"
+
+run:
+  env_startup_command: "git config --global --add safe.directory /testbed || true"
+
+model:
+  model_name: "openai/qwen3.6-plus"
+  cost_tracking: "ignore_errors"
+  model_kwargs:
+    api_base: "https://coding.dashscope.aliyuncs.com/v1"
+    drop_params: true

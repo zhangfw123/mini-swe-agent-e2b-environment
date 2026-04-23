@@ -22,6 +22,8 @@ You can specify the environment class with the `--environment-class` flag or the
 
 On top, there are a few more specialized environment classes that you can use:
 
+* **`e2b`** ([`E2BEnvironment`](../reference/environments/e2b.md)) - Executes commands in an [E2B](https://e2b.dev) sandbox. Assumes you already have an E2B template with your repo and dependencies.
+
 * **`swerex_docker`** ([`SwerexDockerEnvironment`](../reference/environments/swerex_docker.md)) - Docker execution through [SWE-ReX](https://github.com/swe-agent/swe-rex)
 
 * **`swerex_modal`** ([`SwerexModalEnvironment`](../reference/environments/swerex_modal.md)) - [Modal](https://modal.com) cloud execution through [SWE-ReX](https://github.com/swe-agent/swe-rex). Useful for training coding agents at scale with remote execution.
@@ -29,4 +31,3 @@ On top, there are a few more specialized environment classes that you can use:
 * **`bubblewrap`** ([`BubblewrapEnvironment`](../reference/environments/bubblewrap.md)) - **Linux only**. Uses [bubblewrap](https://github.com/containers/bubblewrap) for lightweight, unprivileged sandboxing. Experimental.
 
 * **`contree`** ([`ContreeEnvironment`](../reference/environments/contree.md)) - Uses [ConTree](https://contree.dev/) for safe code execution sandboxing. Platform that built for agents and supports Git-like execution.
-

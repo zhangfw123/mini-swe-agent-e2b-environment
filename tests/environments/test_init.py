@@ -1,6 +1,7 @@
 import pytest
 
 from minisweagent.environments import get_environment_class
+from minisweagent.environments.extra.e2b import E2BEnvironment
 from minisweagent.environments.local import LocalEnvironment
 
 
@@ -14,6 +15,11 @@ class TestGetEnvironmentClass:
         """Test that get_environment_class returns LocalEnvironment when given shorthand."""
         env_class = get_environment_class("local")
         assert env_class is LocalEnvironment
+
+    def test_get_environment_class_e2b_shorthand(self):
+        """Test that get_environment_class returns E2BEnvironment when given shorthand."""
+        env_class = get_environment_class("e2b")
+        assert env_class is E2BEnvironment
 
     def test_get_environment_class_invalid_spec(self):
         """Test that get_environment_class raises ValueError for invalid spec."""

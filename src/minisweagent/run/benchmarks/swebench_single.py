@@ -11,6 +11,7 @@ from minisweagent.config import builtin_config_dir, get_config_from_spec
 from minisweagent.models import get_model
 from minisweagent.run.benchmarks.swebench import (
     DATASET_MAPPING,
+    cleanup_environment,
     get_sb_environment,
 )
 from minisweagent.utils.log import logger
@@ -86,14 +87,18 @@ def main(
     })
     config = recursive_merge(*configs)
 
-    env = get_sb_environment(config, instance)
-    agent = get_agent(
-        get_model(config=config.get("model", {})),
-        env,
-        config.get("agent", {}),
-        default_type="interactive",
-    )
-    agent.run(instance["problem_statement"])
+    env = None
+    try:
+        env = get_sb_environment(config, instance)
+        agent = get_agent(
+            get_model(config=config.get("model", {})),
+            env,
+            config.get("agent", {}),
+            default_type="interactive",
+        )
+        agent.run(instance["problem_statement"])
+    finally:
+        cleanup_environment(env, context=instance["instance_id"])
 
 
 if __name__ == "__main__":

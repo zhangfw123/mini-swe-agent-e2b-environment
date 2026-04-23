@@ -1,0 +1,9 @@
+name: mini-swe-agent-linux
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - pip
+  - uv>=0.5
+  - git
+  - curl
