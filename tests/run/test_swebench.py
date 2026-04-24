@@ -1,6 +1,6 @@
 import json
 import re
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 from pydantic import BaseModel
@@ -133,6 +133,12 @@ def test_get_image_name_for_multi_swe_bench_with_hyphenated_repo():
     assert get_swebench_docker_image_name(instance) == "mswebench/burntsushi_m_rip-grep:pr-1294"
 
 
+def test_get_image_name_for_swe_bench_pro_instance():
+    instance = {"instance_id": "django__django-1000", "dockerhub_tag": "nodebb.nodebb-NodeBB__NodeBB-1000"}
+
+    assert get_swebench_docker_image_name(instance) == "jefzda/sweap-images:nodebb.nodebb-NodeBB__NodeBB-1000"
+
+
 def test_get_problem_statement_prefers_problem_statement():
     instance = {
         "problem_statement": "Use this",
@@ -155,6 +161,12 @@ def test_get_swebench_workdir_for_standard_dataset():
     assert get_swebench_workdir(instance) == "/testbed"
 
 
+def test_get_swebench_workdir_for_swe_bench_pro():
+    instance = {"instance_id": "instance_NodeBB__NodeBB-123", "dockerhub_tag": "nodebb.nodebb-NodeBB__NodeBB-123"}
+
+    assert get_swebench_workdir(instance) == "/app"
+
+
 def test_get_swebench_workdir_for_multi_swe_bench():
     instance = {"instance_id": "apache__dubbo-11781", "repo": "dubbo", "_dataset_type": "multi-swe-bench"}
 
@@ -170,6 +182,17 @@ def test_load_swebench_dataset_marks_multi_swe_bench_instances_from_disk(tmp_pat
         instances = load_swebench_dataset(str(dataset_dir), "multi-swe-bench", "dev")
 
     assert instances == [{"instance_id": "repo__issue-1", "_dataset_type": "multi-swe-bench"}]
+
+
+def test_load_swebench_dataset_pro_falls_back_to_test_split_from_disk(tmp_path):
+    dataset_dir = tmp_path / "swebench-pro"
+    dataset_dir.mkdir()
+    (dataset_dir / "dataset_dict.json").write_text("{}")
+
+    with patch("datasets.load_from_disk", return_value={"test": [{"instance_id": "repo__issue-1"}]}):
+        instances = load_swebench_dataset(str(dataset_dir), "pro", "dev")
+
+    assert instances == [{"instance_id": "repo__issue-1"}]
 
 
 def test_load_swebench_dataset_detects_local_multi_language_dataset(tmp_path):
@@ -208,6 +231,20 @@ def test_load_swebench_dataset_multi_swe_bench_falls_back_to_direct_jsonl(tmp_pa
             "_dataset_type": "multi-swe-bench",
         }
     ]
+
+
+def test_load_swebench_dataset_pro_falls_back_to_test_split_on_huggingface():
+    with (
+        patch(
+            "datasets.load_dataset",
+            side_effect=[ValueError('Unknown split "dev". Should be one of [\'test\'].'), [{"instance_id": "repo__issue-1"}]],
+        ) as mock_load_dataset,
+    ):
+        instances = load_swebench_dataset("ScaleAI/SWE-bench_Pro", "pro", "dev")
+
+    assert instances == [{"instance_id": "repo__issue-1"}]
+    assert mock_load_dataset.call_args_list[0].kwargs["split"] == "dev"
+    assert mock_load_dataset.call_args_list[1].kwargs["split"] == "test"
 
 
 def test_get_e2b_template_name_is_deterministic_and_sanitized():
@@ -299,6 +336,30 @@ def test_get_sb_environment_runs_startup_command_with_action_dict():
         get_sb_environment(config, instance)
 
     fake_env.execute.assert_called_once_with({"command": "echo astropy"})
+
+
+def test_get_sb_environment_runs_before_repo_set_cmd_after_config_startup():
+    instance = {
+        "instance_id": "instance_NodeBB__NodeBB-123",
+        "repo": "NodeBB/NodeBB",
+        "dockerhub_tag": "nodebb.nodebb-NodeBB__NodeBB-123",
+        "before_repo_set_cmd": "git reset --hard HEAD",
+    }
+    config = {
+        "environment": {"environment_class": "docker", "cwd": "/testbed"},
+        "run": {"env_startup_command": "echo {{ workdir }}"},
+    }
+    fake_env = MagicMock()
+    fake_env.execute.return_value = {"returncode": 0, "output": "", "exception_info": ""}
+
+    with patch("minisweagent.run.benchmarks.swebench.get_environment", return_value=fake_env) as mock_get_environment:
+        get_sb_environment(config, instance)
+
+    assert mock_get_environment.call_args[0][0]["cwd"] == "/app"
+    assert fake_env.execute.call_args_list == [
+        call({"command": "echo /app"}),
+        call({"command": "git reset --hard HEAD"}),
+    ]
 
 
 def test_get_sb_environment_uses_multi_swe_bench_workdir_and_startup_template():

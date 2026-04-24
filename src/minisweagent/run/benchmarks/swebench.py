@@ -61,10 +61,20 @@ DATASET_MAPPING = {
     "_test": "klieret/swe-bench-dummy-test-dataset",
     "rebench": "nebius/SWE-rebench",
     "multi-swe-bench": "ByteDance-Seed/Multi-SWE-bench",
+    "pro": "ScaleAI/SWE-bench_Pro",
+    "swe-bench-pro": "ScaleAI/SWE-bench_Pro",
 }
 
 MULTI_LANGUAGE_DATASETS = {
     "multi-swe-bench": ["c", "cpp", "go", "java", "js", "python", "rust", "ts"],
+}
+
+DEFAULT_SPLITS = {
+    "multi-swe-bench": "train",
+    "ByteDance-Seed/Multi-SWE-bench": "train",
+    "pro": "test",
+    "swe-bench-pro": "test",
+    "ScaleAI/SWE-bench_Pro": "test",
 }
 
 app = typer.Typer(rich_markup_mode="rich", add_completion=False)
@@ -109,6 +119,43 @@ def _resolve_multi_language_dataset_type(subset: str, dataset_path: str) -> str 
     return None
 
 
+def _get_default_split(subset: str, dataset_path: str, multi_language_dataset_type: str | None = None) -> str | None:
+    if multi_language_dataset_type is not None:
+        return DEFAULT_SPLITS.get(multi_language_dataset_type, "train")
+
+    for candidate in (subset, dataset_path):
+        if candidate in DEFAULT_SPLITS:
+            return DEFAULT_SPLITS[candidate]
+    return None
+
+
+def _resolve_dataset_split(
+    requested_split: str,
+    available_splits: list[str],
+    *,
+    dataset_label: str,
+    fallback_split: str | None = None,
+) -> str:
+    if requested_split in available_splits:
+        return requested_split
+
+    if fallback_split and fallback_split in available_splits:
+        logger.info(f"{dataset_label} does not provide split {requested_split}; loading {fallback_split} instead")
+        return fallback_split
+
+    if len(available_splits) == 1:
+        only_split = available_splits[0]
+        logger.info(f"{dataset_label} only provides split {only_split}; loading {only_split} instead of {requested_split}")
+        return only_split
+
+    return requested_split
+
+
+def _is_missing_split_error(error: Exception) -> bool:
+    message = str(error).lower()
+    return "unknown split" in message or "bad split" in message or "corresponds to no data" in message
+
+
 def get_problem_statement(instance: dict) -> str:
     """Get problem statement from an instance, handling different dataset formats."""
     if "problem_statement" in instance:
@@ -123,6 +170,9 @@ def get_problem_statement(instance: dict) -> str:
 
 def get_swebench_workdir(instance: dict, default_cwd: str = "/testbed") -> str:
     """Get the repository working directory for a SWE-bench instance."""
+    if instance.get("dockerhub_tag"):
+        return "/app"
+
     if instance.get("_dataset_type") != "multi-swe-bench":
         return default_cwd
 
@@ -141,22 +191,32 @@ def get_swebench_workdir(instance: dict, default_cwd: str = "/testbed") -> str:
     return default_cwd
 
 
+def _get_startup_commands(config: dict, instance: dict, *, workdir: str) -> list[str]:
+    commands = []
+    if startup_command := config.get("run", {}).get("env_startup_command"):
+        commands.append(Template(startup_command, undefined=StrictUndefined).render(**instance, workdir=workdir))
+    if before_repo_set_cmd := instance.get("before_repo_set_cmd"):
+        commands.append(before_repo_set_cmd)
+    return commands
+
+
 def load_swebench_dataset(dataset_path: str, subset: str, split: str) -> list[dict]:
     """Load a SWE-bench compatible dataset, handling special cases like Multi-SWE-bench."""
     from datasets import load_dataset, load_from_disk
 
     dataset_path_obj = Path(dataset_path)
     multi_language_dataset_type = _resolve_multi_language_dataset_type(subset, dataset_path)
+    fallback_split = _get_default_split(subset, dataset_path, multi_language_dataset_type)
 
     # Support local Hugging Face datasets saved via save_to_disk().
     if dataset_path_obj.is_dir() and (dataset_path_obj / "dataset_dict.json").exists():
         ds = load_from_disk(str(dataset_path_obj))
-        resolved_split = split
-        if multi_language_dataset_type is not None and split not in ds and "train" in ds:
-            logger.info(
-                f"{multi_language_dataset_type} only provides a train split; loading train instead of requested {split}"
-            )
-            resolved_split = "train"
+        resolved_split = _resolve_dataset_split(
+            split,
+            list(ds.keys()),
+            dataset_label=str(dataset_path_obj),
+            fallback_split=fallback_split,
+        )
 
         instances = list(ds[resolved_split])
         if multi_language_dataset_type is not None:
@@ -218,13 +278,23 @@ def load_swebench_dataset(dataset_path: str, subset: str, split: str) -> list[di
         logger.info(f"Total loaded: {len(all_instances)} instances")
         return all_instances
 
-    return list(load_dataset(dataset_path, split=split))
+    try:
+        return list(load_dataset(dataset_path, split=split))
+    except Exception as e:
+        if fallback_split is None or split == fallback_split or not _is_missing_split_error(e):
+            raise
+
+        logger.info(f"{dataset_path} does not provide split {split}; loading {fallback_split} instead")
+        return list(load_dataset(dataset_path, split=fallback_split))
 
 
 def get_swebench_docker_image_name(instance: dict) -> str:
     """Get the image name for a SWEBench instance."""
     image_name = instance.get("image_name", None) or instance.get("docker_image", None)
     if image_name is None:
+        if dockerhub_tag := instance.get("dockerhub_tag"):
+            return f"jefzda/sweap-images:{dockerhub_tag}"
+
         iid = instance["instance_id"]
         if instance.get("_dataset_type") == "multi-swe-bench":
             parts = iid.split("__")
@@ -355,11 +425,7 @@ def get_sb_environment(config: dict, instance: dict) -> Environment:
 
     env = get_environment(env_config)
     try:
-        if startup_command := config.get("run", {}).get("env_startup_command"):
-            startup_command = Template(startup_command, undefined=StrictUndefined).render(
-                **instance,
-                workdir=env_config.get("cwd", ""),
-            )
+        for startup_command in _get_startup_commands(config, instance, workdir=env_config.get("cwd", "")):
             out = env.execute({"command": startup_command})
             if out["returncode"] != 0:
                 raise RuntimeError(f"Error executing startup command: {out}")
