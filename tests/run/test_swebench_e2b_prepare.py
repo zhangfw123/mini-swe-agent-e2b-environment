@@ -18,7 +18,7 @@ def test_swebench_e2b_prepare_writes_summary(tmp_path):
     ]
 
     with (
-        patch("datasets.load_dataset", return_value=instances),
+        patch("minisweagent.run.benchmarks.swebench_e2b_prepare.load_swebench_dataset", return_value=instances),
         patch("minisweagent.run.benchmarks.swebench_e2b_prepare.add_file_handler"),
         patch(
             "minisweagent.run.benchmarks.swebench_e2b_prepare.prepare_swebench_e2b_template",
@@ -50,7 +50,7 @@ def test_swebench_e2b_prepare_defaults_output_to_current_directory(tmp_path, mon
     monkeypatch.chdir(tmp_path)
 
     with (
-        patch("datasets.load_dataset", return_value=instances),
+        patch("minisweagent.run.benchmarks.swebench_e2b_prepare.load_swebench_dataset", return_value=instances),
         patch("minisweagent.run.benchmarks.swebench_e2b_prepare.add_file_handler"),
         patch(
             "minisweagent.run.benchmarks.swebench_e2b_prepare.prepare_swebench_e2b_template",
@@ -91,7 +91,7 @@ def test_swebench_e2b_prepare_exits_nonzero_on_failures(tmp_path):
     instances = [{"instance_id": "repo__one"}]
 
     with (
-        patch("datasets.load_dataset", return_value=instances),
+        patch("minisweagent.run.benchmarks.swebench_e2b_prepare.load_swebench_dataset", return_value=instances),
         patch("minisweagent.run.benchmarks.swebench_e2b_prepare.add_file_handler"),
         patch(
             "minisweagent.run.benchmarks.swebench_e2b_prepare.prepare_swebench_e2b_template",

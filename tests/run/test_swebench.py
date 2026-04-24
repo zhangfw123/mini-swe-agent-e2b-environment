@@ -11,9 +11,12 @@ from minisweagent.run.benchmarks import swebench as swebench_module
 from minisweagent.run.benchmarks.swebench import (
     ensure_swebench_e2b_template,
     filter_instances,
+    get_problem_statement,
     get_sb_environment,
+    get_swebench_workdir,
     get_swebench_e2b_template_name,
     get_swebench_docker_image_name,
+    load_swebench_dataset,
     main,
     process_instance,
     prepare_swebench_e2b_template,
@@ -118,6 +121,95 @@ def test_get_image_name_with_complex_instance_id():
     assert get_swebench_docker_image_name(instance) == expected
 
 
+def test_get_image_name_for_multi_swe_bench_instance():
+    instance = {"instance_id": "facebook__zstd-3362", "_dataset_type": "multi-swe-bench"}
+
+    assert get_swebench_docker_image_name(instance) == "mswebench/facebook_m_zstd:pr-3362"
+
+
+def test_get_image_name_for_multi_swe_bench_with_hyphenated_repo():
+    instance = {"instance_id": "burntsushi__rip-grep-1294", "_dataset_type": "multi-swe-bench"}
+
+    assert get_swebench_docker_image_name(instance) == "mswebench/burntsushi_m_rip-grep:pr-1294"
+
+
+def test_get_problem_statement_prefers_problem_statement():
+    instance = {
+        "problem_statement": "Use this",
+        "title": "Ignored title",
+        "body": "Ignored body",
+    }
+
+    assert get_problem_statement(instance) == "Use this"
+
+
+def test_get_problem_statement_combines_title_and_body():
+    instance = {"title": "Fix panic", "body": "The process crashes on startup."}
+
+    assert get_problem_statement(instance) == "Fix panic\n\nThe process crashes on startup."
+
+
+def test_get_swebench_workdir_for_standard_dataset():
+    instance = {"instance_id": "django__django__1234"}
+
+    assert get_swebench_workdir(instance) == "/testbed"
+
+
+def test_get_swebench_workdir_for_multi_swe_bench():
+    instance = {"instance_id": "apache__dubbo-11781", "repo": "dubbo", "_dataset_type": "multi-swe-bench"}
+
+    assert get_swebench_workdir(instance) == "/home/dubbo"
+
+
+def test_load_swebench_dataset_marks_multi_swe_bench_instances_from_disk(tmp_path):
+    dataset_dir = tmp_path / "multi"
+    dataset_dir.mkdir()
+    (dataset_dir / "dataset_dict.json").write_text("{}")
+
+    with patch("datasets.load_from_disk", return_value={"train": [{"instance_id": "repo__issue-1"}]}):
+        instances = load_swebench_dataset(str(dataset_dir), "multi-swe-bench", "dev")
+
+    assert instances == [{"instance_id": "repo__issue-1", "_dataset_type": "multi-swe-bench"}]
+
+
+def test_load_swebench_dataset_detects_local_multi_language_dataset(tmp_path):
+    data_dir = tmp_path / "multi-local"
+    c_dir = data_dir / "c"
+    c_dir.mkdir(parents=True)
+    (c_dir / "data-0.jsonl").write_text('{"instance_id":"facebook__zstd-3362","title":"Bug","body":"Details"}\n')
+
+    with patch("datasets.load_dataset", return_value=[{"instance_id": "facebook__zstd-3362", "title": "Bug"}]):
+        instances = load_swebench_dataset(str(data_dir), str(data_dir), "dev")
+
+    assert instances == [{"instance_id": "facebook__zstd-3362", "title": "Bug", "_dataset_type": "multi-swe-bench"}]
+
+
+def test_load_swebench_dataset_multi_swe_bench_falls_back_to_direct_jsonl(tmp_path):
+    jsonl_path = tmp_path / "data-0.jsonl"
+    jsonl_path.write_text('{"instance_id":"apache__dubbo-10638","title":"Bug","body":"Details"}\n')
+
+    def _mock_load_dataset(*args, **kwargs):
+        if kwargs.get("data_files") == "c/*.jsonl":
+            raise RuntimeError("standard load failed")
+        return []
+
+    with (
+        patch("datasets.load_dataset", side_effect=_mock_load_dataset),
+        patch("huggingface_hub.HfApi.list_repo_files", return_value=["c/data-0.jsonl"]),
+        patch("huggingface_hub.hf_hub_download", return_value=str(jsonl_path)),
+    ):
+        instances = load_swebench_dataset("ByteDance-Seed/Multi-SWE-bench", "multi-swe-bench", "dev")
+
+    assert instances == [
+        {
+            "instance_id": "apache__dubbo-10638",
+            "title": "Bug",
+            "body": "Details",
+            "_dataset_type": "multi-swe-bench",
+        }
+    ]
+
+
 def test_get_e2b_template_name_is_deterministic_and_sanitized():
     instance = {"instance_id": "Astropy__Astropy-7166"}
     image_name = "docker.io/swebench/sweb.eval.x86_64.astropy_1776_astropy-7166:latest"
@@ -209,6 +301,26 @@ def test_get_sb_environment_runs_startup_command_with_action_dict():
     fake_env.execute.assert_called_once_with({"command": "echo astropy"})
 
 
+def test_get_sb_environment_uses_multi_swe_bench_workdir_and_startup_template():
+    instance = {
+        "instance_id": "apache__dubbo-11781",
+        "repo": "dubbo",
+        "_dataset_type": "multi-swe-bench",
+    }
+    config = {
+        "environment": {"environment_class": "docker", "cwd": "/testbed"},
+        "run": {"env_startup_command": "echo {{ workdir }}"},
+    }
+    fake_env = MagicMock()
+    fake_env.execute.return_value = {"returncode": 0, "output": "", "exception_info": ""}
+
+    with patch("minisweagent.run.benchmarks.swebench.get_environment", return_value=fake_env) as mock_get_environment:
+        get_sb_environment(config, instance)
+
+    assert mock_get_environment.call_args[0][0]["cwd"] == "/home/dubbo"
+    fake_env.execute.assert_called_once_with({"command": "echo /home/dubbo"})
+
+
 def test_get_sb_environment_cleans_up_when_startup_command_fails():
     instance = {"instance_id": "astropy__astropy-7166", "repo": "astropy"}
     config = {
@@ -248,6 +360,29 @@ def test_process_instance_cleans_up_environment(tmp_path):
         process_instance(instance, output_dir, {"agent": {}, "model": {}}, progress_manager)
 
     fake_env.cleanup.assert_called_once()
+
+
+def test_process_instance_uses_multi_swe_bench_problem_statement(tmp_path):
+    instance = {
+        "instance_id": "facebook__zstd-3362",
+        "title": "Memory leak",
+        "body": "Free buffers after compression.",
+    }
+    progress_manager = MagicMock()
+    fake_env = MagicMock()
+    fake_model = MagicMock()
+    fake_model.config.model_name = "deterministic"
+    fake_agent = MagicMock()
+    fake_agent.run.return_value = {"exit_status": "Submitted", "submission": "patch"}
+
+    with (
+        patch("minisweagent.run.benchmarks.swebench.get_model", return_value=fake_model),
+        patch("minisweagent.run.benchmarks.swebench.get_sb_environment", return_value=fake_env),
+        patch("minisweagent.run.benchmarks.swebench.ProgressTrackingAgent", return_value=fake_agent),
+    ):
+        process_instance(instance, tmp_path, {"agent": {}, "model": {}}, progress_manager)
+
+    fake_agent.run.assert_called_once_with("Memory leak\n\nFree buffers after compression.")
 
 
 def test_process_instance_cleans_up_environment_on_agent_error(tmp_path):
@@ -495,7 +630,13 @@ def test_redo_existing_false_skips_existing(github_test_data, tmp_path):
     }
     preds_file.write_text(json.dumps(existing_data))
 
-    with patch("minisweagent.run.benchmarks.swebench.get_model") as mock_get_model:
+    with (
+        patch("minisweagent.run.benchmarks.swebench.get_model") as mock_get_model,
+        patch(
+            "minisweagent.run.benchmarks.swebench.load_swebench_dataset",
+            return_value=[{"instance_id": "swe-agent__test-repo-1", "problem_statement": "Fix the bug"}],
+        ),
+    ):
         mock_get_model.side_effect = lambda **kwargs: _make_model_from_fixture(model_responses)
 
         main(

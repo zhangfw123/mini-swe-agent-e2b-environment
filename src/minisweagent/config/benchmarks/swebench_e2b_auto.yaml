@@ -35,7 +35,7 @@ environment:
     TQDM_DISABLE: "1"
 
 run:
-  env_startup_command: "git config --global --add safe.directory /testbed || true"
+  env_startup_command: "git config --global --add safe.directory {{ workdir }} || true"
 
 model:
   model_name: "openai/qwen3.6-plus"

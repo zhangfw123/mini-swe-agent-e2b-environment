@@ -16,6 +16,7 @@ from minisweagent.run.benchmarks.swebench import (
     DATASET_MAPPING,
     filter_instances,
     get_swebench_docker_image_name,
+    load_swebench_dataset,
     prepare_swebench_e2b_template,
 )
 from minisweagent.utils.log import add_file_handler, logger
@@ -107,11 +108,9 @@ def main(
     output_path = Path(output) if output else _get_default_output_path(subset, split)
     add_file_handler(output_path.with_suffix(".log"))
 
-    from datasets import load_dataset
-
     dataset_path = DATASET_MAPPING.get(subset, subset)
     logger.info(f"Loading dataset {dataset_path}, split {split}...")
-    instances = list(load_dataset(dataset_path, split=split))
+    instances = load_swebench_dataset(dataset_path, subset, split)
     instances = filter_instances(instances, filter_spec=filter_spec, slice_spec=slice_spec, shuffle=shuffle)
 
     logger.info(f"Preparing E2B templates for {len(instances)} SWE-bench instances with {workers} worker(s)")

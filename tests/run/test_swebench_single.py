@@ -110,7 +110,7 @@ def test_swebench_single_cleans_up_environment():
     fake_model = MagicMock()
 
     with (
-        patch("minisweagent.run.benchmarks.swebench_single.load_dataset", return_value=[instance]),
+        patch("minisweagent.run.benchmarks.swebench_single.load_swebench_dataset", return_value=[instance]),
         patch("minisweagent.run.benchmarks.swebench_single.get_config_from_spec", return_value={}),
         patch("minisweagent.run.benchmarks.swebench_single.get_sb_environment", return_value=fake_env),
         patch("minisweagent.run.benchmarks.swebench_single.get_agent", return_value=fake_agent),
@@ -131,6 +131,7 @@ def test_swebench_single_cleans_up_environment():
             cost_limit=None,
         )
 
+    fake_agent.run.assert_called_once_with("Fix the bug")
     fake_env.cleanup.assert_called_once()
 
 
@@ -142,7 +143,7 @@ def test_swebench_single_cleans_up_environment_on_error():
     fake_model = MagicMock()
 
     with (
-        patch("minisweagent.run.benchmarks.swebench_single.load_dataset", return_value=[instance]),
+        patch("minisweagent.run.benchmarks.swebench_single.load_swebench_dataset", return_value=[instance]),
         patch("minisweagent.run.benchmarks.swebench_single.get_config_from_spec", return_value={}),
         patch("minisweagent.run.benchmarks.swebench_single.get_sb_environment", return_value=fake_env),
         patch("minisweagent.run.benchmarks.swebench_single.get_agent", return_value=fake_agent),
@@ -165,3 +166,38 @@ def test_swebench_single_cleans_up_environment_on_error():
         )
 
     fake_env.cleanup.assert_called_once()
+
+
+def test_swebench_single_uses_multi_swe_bench_problem_statement():
+    instance = {
+        "instance_id": "facebook__zstd-3362",
+        "title": "Memory leak",
+        "body": "Free buffers after compression.",
+    }
+    fake_env = MagicMock()
+    fake_agent = MagicMock()
+    fake_model = MagicMock()
+
+    with (
+        patch("minisweagent.run.benchmarks.swebench_single.load_swebench_dataset", return_value=[instance]),
+        patch("minisweagent.run.benchmarks.swebench_single.get_config_from_spec", return_value={}),
+        patch("minisweagent.run.benchmarks.swebench_single.get_sb_environment", return_value=fake_env),
+        patch("minisweagent.run.benchmarks.swebench_single.get_agent", return_value=fake_agent),
+        patch("minisweagent.run.benchmarks.swebench_single.get_model", return_value=fake_model),
+    ):
+        main(
+            subset="multi-swe-bench",
+            split="train",
+            instance_spec="facebook__zstd-3362",
+            model_name="deterministic",
+            config_spec=["dummy-config.yaml"],
+            environment_class="e2b",
+            exit_immediately=True,
+            output=None,
+            model_class=None,
+            agent_class=None,
+            yolo=True,
+            cost_limit=None,
+        )
+
+    fake_agent.run.assert_called_once_with("Memory leak\n\nFree buffers after compression.")

@@ -3,7 +3,6 @@
 from pathlib import Path
 
 import typer
-from datasets import load_dataset
 
 from minisweagent import global_config_dir
 from minisweagent.agents import get_agent
@@ -12,7 +11,9 @@ from minisweagent.models import get_model
 from minisweagent.run.benchmarks.swebench import (
     DATASET_MAPPING,
     cleanup_environment,
+    get_problem_statement,
     get_sb_environment,
+    load_swebench_dataset,
 )
 from minisweagent.utils.log import logger
 from minisweagent.utils.serialize import UNSET, recursive_merge
@@ -59,9 +60,10 @@ def main(
     """Run on a single SWE-Bench instance."""
     dataset_path = DATASET_MAPPING.get(subset, subset)
     logger.info(f"Loading dataset from {dataset_path}, split {split}...")
+    instances_list = load_swebench_dataset(dataset_path, subset, split)
     instances = {
         inst["instance_id"]: inst  # type: ignore
-        for inst in load_dataset(dataset_path, split=split)
+        for inst in instances_list
     }
     if instance_spec.isnumeric():
         instance_spec = sorted(instances.keys())[int(instance_spec)]
@@ -96,7 +98,7 @@ def main(
             config.get("agent", {}),
             default_type="interactive",
         )
-        agent.run(instance["problem_statement"])
+        agent.run(get_problem_statement(instance))
     finally:
         cleanup_environment(env, context=instance["instance_id"])
 

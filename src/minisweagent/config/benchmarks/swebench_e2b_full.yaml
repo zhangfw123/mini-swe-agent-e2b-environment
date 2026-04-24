@@ -51,7 +51,7 @@ agent:
 
     ## Important Boundaries
 
-    - MODIFY: Regular source code files in /testbed (this is the working directory for all your subsequent commands)
+    - MODIFY: Regular source code files in {{ cwd }} (this is the working directory for all your subsequent commands)
     - DO NOT MODIFY: Tests, configuration files (pyproject.toml, setup.cfg, etc.)
 
     ## Recommended Workflow
@@ -154,7 +154,7 @@ environment:
     TQDM_DISABLE: "1"
 
 run:
-  env_startup_command: "git config --global --add safe.directory /testbed || true"
+  env_startup_command: "git config --global --add safe.directory {{ workdir }} || true"
 
 model:
   observation_template: |

@@ -60,6 +60,11 @@ DATASET_MAPPING = {
     "smith": "SWE-bench/SWE-smith",
     "_test": "klieret/swe-bench-dummy-test-dataset",
     "rebench": "nebius/SWE-rebench",
+    "multi-swe-bench": "ByteDance-Seed/Multi-SWE-bench",
+}
+
+MULTI_LANGUAGE_DATASETS = {
+    "multi-swe-bench": ["c", "cpp", "go", "java", "js", "python", "rust", "ts"],
 }
 
 app = typer.Typer(rich_markup_mode="rich", add_completion=False)
@@ -83,12 +88,156 @@ class ProgressTrackingAgent(DefaultAgent):
         return super().step()
 
 
+def _mark_dataset_type(instances: list[dict], dataset_type: str) -> list[dict]:
+    marked_instances = []
+    for instance in instances:
+        instance_dict = dict(instance)
+        instance_dict["_dataset_type"] = dataset_type
+        marked_instances.append(instance_dict)
+    return marked_instances
+
+
+def _resolve_multi_language_dataset_type(subset: str, dataset_path: str) -> str | None:
+    if subset in MULTI_LANGUAGE_DATASETS:
+        return subset
+
+    dataset_path_obj = Path(dataset_path)
+    if dataset_path_obj.is_dir():
+        for dataset_type, languages in MULTI_LANGUAGE_DATASETS.items():
+            if any((dataset_path_obj / language).is_dir() for language in languages):
+                return dataset_type
+    return None
+
+
+def get_problem_statement(instance: dict) -> str:
+    """Get problem statement from an instance, handling different dataset formats."""
+    if "problem_statement" in instance:
+        return instance["problem_statement"]
+
+    title = instance.get("title", "")
+    body = instance.get("body", "")
+    if title and body:
+        return f"{title}\n\n{body}"
+    return title or body
+
+
+def get_swebench_workdir(instance: dict, default_cwd: str = "/testbed") -> str:
+    """Get the repository working directory for a SWE-bench instance."""
+    if instance.get("_dataset_type") != "multi-swe-bench":
+        return default_cwd
+
+    repo_name = instance.get("repo", "")
+    if "/" in repo_name:
+        repo_name = repo_name.rsplit("/", maxsplit=1)[-1]
+    if not repo_name:
+        parts = instance["instance_id"].split("__", maxsplit=1)
+        if len(parts) == 2:
+            repo_and_number = parts[1]
+            last_hyphen_idx = repo_and_number.rfind("-")
+            repo_name = repo_and_number[:last_hyphen_idx] if last_hyphen_idx > 0 else repo_and_number
+
+    if repo_name:
+        return f"/home/{repo_name}"
+    return default_cwd
+
+
+def load_swebench_dataset(dataset_path: str, subset: str, split: str) -> list[dict]:
+    """Load a SWE-bench compatible dataset, handling special cases like Multi-SWE-bench."""
+    from datasets import load_dataset, load_from_disk
+
+    dataset_path_obj = Path(dataset_path)
+    multi_language_dataset_type = _resolve_multi_language_dataset_type(subset, dataset_path)
+
+    # Support local Hugging Face datasets saved via save_to_disk().
+    if dataset_path_obj.is_dir() and (dataset_path_obj / "dataset_dict.json").exists():
+        ds = load_from_disk(str(dataset_path_obj))
+        resolved_split = split
+        if multi_language_dataset_type is not None and split not in ds and "train" in ds:
+            logger.info(
+                f"{multi_language_dataset_type} only provides a train split; loading train instead of requested {split}"
+            )
+            resolved_split = "train"
+
+        instances = list(ds[resolved_split])
+        if multi_language_dataset_type is not None:
+            return _mark_dataset_type(instances, multi_language_dataset_type)
+        return instances
+
+    if multi_language_dataset_type is not None:
+        languages = MULTI_LANGUAGE_DATASETS[multi_language_dataset_type]
+        if split != "train":
+            logger.info(
+                f"{multi_language_dataset_type} only provides a train split; loading train instead of requested {split}"
+            )
+
+        all_instances: list[dict] = []
+        for language in languages:
+            try:
+                logger.info(f"Loading {language} subset...")
+                if dataset_path_obj.is_dir():
+                    data_files = sorted(str(path) for path in (dataset_path_obj / language).glob("*.jsonl"))
+                    if not data_files:
+                        logger.warning(f"No JSONL files found for {language} subset in {dataset_path_obj}")
+                        continue
+                    ds = load_dataset("json", data_files=data_files, split="train")
+                else:
+                    ds = load_dataset(dataset_path, data_files=f"{language}/*.jsonl", split="train")
+
+                language_instances = _mark_dataset_type(list(ds), multi_language_dataset_type)
+                all_instances.extend(language_instances)
+                logger.info(f"Loaded {len(language_instances)} instances from {language}")
+            except Exception:
+                logger.warning(f"Standard loading failed for {language}, trying direct JSONL loading...")
+                try:
+                    from huggingface_hub import HfApi, hf_hub_download
+
+                    api = HfApi()
+                    jsonl_files = [
+                        file_name
+                        for file_name in api.list_repo_files(dataset_path, repo_type="dataset")
+                        if file_name.startswith(f"{language}/") and file_name.endswith(".jsonl")
+                    ]
+                    if not jsonl_files:
+                        logger.warning(f"No remote JSONL files found for {language} subset")
+                        continue
+
+                    language_instances = []
+                    for jsonl_file in jsonl_files:
+                        local_path = hf_hub_download(dataset_path, jsonl_file, repo_type="dataset")
+                        with Path(local_path).open(encoding="utf-8") as f:
+                            for line in f:
+                                if not line.strip():
+                                    continue
+                                language_instances.append(json.loads(line))
+
+                    all_instances.extend(_mark_dataset_type(language_instances, multi_language_dataset_type))
+                    logger.info(f"Loaded {len(language_instances)} instances from {language} via direct JSONL loading")
+                except Exception as fallback_error:
+                    logger.warning(f"Failed to load {language} subset: {fallback_error}")
+
+        logger.info(f"Total loaded: {len(all_instances)} instances")
+        return all_instances
+
+    return list(load_dataset(dataset_path, split=split))
+
+
 def get_swebench_docker_image_name(instance: dict) -> str:
     """Get the image name for a SWEBench instance."""
     image_name = instance.get("image_name", None) or instance.get("docker_image", None)
     if image_name is None:
-        # Docker doesn't allow double underscore, so we replace them with a magic token
         iid = instance["instance_id"]
+        if instance.get("_dataset_type") == "multi-swe-bench":
+            parts = iid.split("__")
+            if len(parts) == 2:
+                org = parts[0]
+                repo_and_number = parts[1]
+                last_hyphen_idx = repo_and_number.rfind("-")
+                if last_hyphen_idx > 0:
+                    repo = repo_and_number[:last_hyphen_idx]
+                    number = repo_and_number[last_hyphen_idx + 1 :]
+                    return f"mswebench/{org}_m_{repo}:pr-{number}".lower()
+
+        # Docker doesn't allow double underscore, so we replace them with a magic token
         id_docker_compatible = iid.replace("__", "_1776_")
         image_name = f"docker.io/swebench/sweb.eval.x86_64.{id_docker_compatible}:latest".lower()
     return image_name
@@ -192,6 +341,9 @@ def cleanup_environment(env: Environment | None, *, context: str = "") -> None:
 def get_sb_environment(config: dict, instance: dict) -> Environment:
     env_config = dict(config.get("environment", {}))
     env_config["environment_class"] = env_config.get("environment_class", "docker")
+    default_cwd = env_config.get("cwd") or "/testbed"
+    if default_cwd in ["", "/testbed"]:
+        env_config["cwd"] = get_swebench_workdir(instance, default_cwd)
     image_name = get_swebench_docker_image_name(instance)
     if env_config["environment_class"] in ["docker", "swerex_modal"]:
         env_config["image"] = image_name
@@ -204,7 +356,10 @@ def get_sb_environment(config: dict, instance: dict) -> Environment:
     env = get_environment(env_config)
     try:
         if startup_command := config.get("run", {}).get("env_startup_command"):
-            startup_command = Template(startup_command, undefined=StrictUndefined).render(**instance)
+            startup_command = Template(startup_command, undefined=StrictUndefined).render(
+                **instance,
+                workdir=env_config.get("cwd", ""),
+            )
             out = env.execute({"command": startup_command})
             if out["returncode"] != 0:
                 raise RuntimeError(f"Error executing startup command: {out}")
@@ -252,7 +407,7 @@ def process_instance(
     remove_from_preds_file(output_dir / "preds.json", instance_id)
     (instance_dir / f"{instance_id}.traj.json").unlink(missing_ok=True)
     model = get_model(config=config.get("model", {}))
-    task = instance["problem_statement"]
+    task = get_problem_statement(instance)
 
     progress_manager.on_instance_start(instance_id)
     progress_manager.update_instance_status(instance_id, "Pulling/starting environment")
@@ -341,11 +496,9 @@ def main(
     logger.info(f"Results will be saved to {output_path}")
     add_file_handler(output_path / "minisweagent.log")
 
-    from datasets import load_dataset
-
     dataset_path = DATASET_MAPPING.get(subset, subset)
     logger.info(f"Loading dataset {dataset_path}, split {split}...")
-    instances = list(load_dataset(dataset_path, split=split))
+    instances = load_swebench_dataset(dataset_path, subset, split)
 
     instances = filter_instances(instances, filter_spec=filter_spec, slice_spec=slice_spec, shuffle=shuffle)
     if not redo_existing and (output_path / "preds.json").exists():
