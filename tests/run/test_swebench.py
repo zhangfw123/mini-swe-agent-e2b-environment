@@ -247,6 +247,20 @@ def test_load_swebench_dataset_pro_falls_back_to_test_split_on_huggingface():
     assert mock_load_dataset.call_args_list[1].kwargs["split"] == "test"
 
 
+def test_load_swebench_dataset_multilingual_falls_back_to_test_split_on_huggingface():
+    with (
+        patch(
+            "datasets.load_dataset",
+            side_effect=[ValueError('Unknown split "dev". Should be one of [\'test\'].'), [{"instance_id": "repo__issue-2"}]],
+        ) as mock_load_dataset,
+    ):
+        instances = load_swebench_dataset("swe-bench/SWE-Bench_Multilingual", "multilingual", "dev")
+
+    assert instances == [{"instance_id": "repo__issue-2"}]
+    assert mock_load_dataset.call_args_list[0].kwargs["split"] == "dev"
+    assert mock_load_dataset.call_args_list[1].kwargs["split"] == "test"
+
+
 def test_get_e2b_template_name_is_deterministic_and_sanitized():
     instance = {"instance_id": "Astropy__Astropy-7166"}
     image_name = "docker.io/swebench/sweb.eval.x86_64.astropy_1776_astropy-7166:latest"

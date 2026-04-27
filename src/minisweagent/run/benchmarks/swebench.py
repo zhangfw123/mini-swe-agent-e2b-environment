@@ -72,6 +72,8 @@ MULTI_LANGUAGE_DATASETS = {
 DEFAULT_SPLITS = {
     "multi-swe-bench": "train",
     "ByteDance-Seed/Multi-SWE-bench": "train",
+    "multilingual": "test",
+    "swe-bench/SWE-Bench_Multilingual": "test",
     "pro": "test",
     "swe-bench-pro": "test",
     "ScaleAI/SWE-bench_Pro": "test",
